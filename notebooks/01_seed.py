@@ -214,9 +214,25 @@ def seed_sample_data():
         else:
             logger.info(f"ℹ User {sample_user_id} already exists")
         
+        # Insert sample destination (Amsterdam)
+        sample_location = "Amsterdam"
+        sample_description = None
+        
+        cursor.execute("""
+            INSERT INTO destinations (location, description)
+            VALUES (%s, %s)
+            ON CONFLICT (location) DO NOTHING
+            RETURNING location
+        """, (sample_location, sample_description))
+        
+        dest_inserted = cursor.fetchone()
+        if dest_inserted:
+            logger.info(f"✓ Inserted sample destination: {sample_location}")
+        else:
+            logger.info(f"ℹ Destination {sample_location} already exists")
+        
         # Insert sample trip (if not exists)
         sample_trip_name = "Amsterdam Spring Break 2025"
-        sample_location = "Amsterdam"
         start_date = datetime.now() + timedelta(days=30)
         end_date = start_date + timedelta(days=4)
         
