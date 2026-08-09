@@ -36,22 +36,44 @@ from psycopg2.extras import execute_values
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Lakebase connection parameters - update these with your actual values
-DB_HOST = os.getenv("LAKEBASE_HOST", "your-lakebase-host.databricks.com")
-DB_PORT = os.getenv("LAKEBASE_PORT", "5432")
-DB_NAME = os.getenv("LAKEBASE_DATABASE", "postgres")
-DB_USER = os.getenv("LAKEBASE_USER", "your-username")
-DB_PASSWORD = os.getenv("LAKEBASE_PASSWORD", "your-password")
+import base64
+from urllib.parse import urlparse
+
+from databricks.sdk import WorkspaceClient
+
+w = WorkspaceClient()
+
+
+def get_lakebase_url() -> str:
+    secret = w.secrets.get_secret(scope="database", key="lakebase-url")
+    return base64.b64decode(secret.value).decode("utf-8")
+
+
+lakebase_url = get_lakebase_url()
+parsed = urlparse(lakebase_url)
+
+# Extract connection details directly from the secret URL
+db_host = parsed.hostname
+db_port = parsed.port or 5432
+db_name = parsed.path.lstrip('/')
+db_user = parsed.username
+db_password = parsed.password
+
+print(f"Connection details:")
+print(f"  Host: {db_host}:{db_port}")
+print(f"  Database: {db_name}")
+print(f"  User: {db_user}")
+print(f"  Using raw credentials from secret (no OAuth)")
 
 
 def get_connection():
     """Create and return a psycopg2 connection to Lakebase."""
     return psycopg2.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
-        password=DB_PASSWORD,
+        host=db_host,
+        port=db_port,
+        dbname=db_name,
+        user=db_user,
+        password=db_password,
         sslmode='require'
     )
 
@@ -278,7 +300,7 @@ def seed_sample_data():
             logger.info(f"ℹ Destination {sample_location} already exists")
         
         # Insert sample trip (if not exists)
-        sample_trip_name = "Amsterdam Spring Break 2025"
+        sample_trip_name = "Amsterdam Summer Trip 2026"
         start_date = datetime.now() + timedelta(days=30)
         end_date = start_date + timedelta(days=4)
         
