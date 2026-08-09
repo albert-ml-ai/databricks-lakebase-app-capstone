@@ -164,7 +164,7 @@ def create_tables():
             )
         """)
         
-        # 5. weather_snapshots table - stores weather data for date/hour/location
+        # 5. weather_snapshots table - stores weather AND air quality data for date/hour/location
         logger.info("Creating weather_snapshots table...")
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS weather_snapshots (
@@ -177,6 +177,16 @@ def create_tables():
                 precipitation DECIMAL(5,2),
                 wind_speed DECIMAL(5,2),
                 weather_data JSONB,
+                -- Air quality fields (merged from air_quality_snapshots)
+                aqi INTEGER,
+                pm2_5 DECIMAL(5,2),
+                pm10 DECIMAL(5,2),
+                uv_index DECIMAL(5,2),
+                alder_pollen DECIMAL(5,2),
+                birch_pollen DECIMAL(5,2),
+                grass_pollen DECIMAL(5,2),
+                mugwort_pollen DECIMAL(5,2),
+                ragweed_pollen DECIMAL(5,2),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(date, hour, location)
             )
