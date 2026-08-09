@@ -3,7 +3,7 @@
 
 command:
   - "python"
-  - "weather_mcp_server.py"
+  - "itinerary_mcp_server.py"
 
 resources:
   - name: requirements
