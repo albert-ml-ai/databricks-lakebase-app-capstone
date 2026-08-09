@@ -64,9 +64,23 @@ def create_tables():
     try:
         cursor = conn.cursor()
         
+        # Check if pgvector extension is available
+        logger.info("Checking pgvector extension availability...")
+        cursor.execute("SELECT * FROM pg_available_extensions WHERE name = 'vector'")
+        vector_available = cursor.fetchone()
+        
+        if not vector_available:
+            raise RuntimeError(
+                "pgvector extension is not available on this Lakebase instance. "
+                "Please ensure your Lakebase project is running Postgres 17 with pgvector support."
+            )
+        
+        logger.info("✓ pgvector extension is available")
+        
         # Enable pgvector extension if not already enabled
         logger.info("Enabling pgvector extension...")
         cursor.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        logger.info("✓ pgvector extension enabled")
         
         # 1. users table - stores user info and preferences with embeddings
         logger.info("Creating users table...")
@@ -76,7 +90,7 @@ def create_tables():
                 email TEXT UNIQUE NOT NULL,
                 name TEXT,
                 preferences TEXT,
-                preferences_embedding VECTOR(1536),
+                preferences_embedding VECTOR(384),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -89,7 +103,7 @@ def create_tables():
                 location TEXT PRIMARY KEY,
                 description TEXT,
                 city_info JSONB,
-                description_embedding VECTOR(1536),
+                description_embedding VECTOR(384),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -105,7 +119,8 @@ def create_tables():
                 activity_type TEXT,
                 description TEXT,
                 requirements TEXT,
-                activity_embedding VECTOR(1536),
+                activity_embedding VECTOR(384),
+                requirements_embedding VECTOR(384),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(location, name)
             )
@@ -176,8 +191,39 @@ def create_tables():
             )
         """)
         
+        # Create vector indexes using HNSW for efficient similarity search
+        logger.info("Creating vector indexes...")
+        
+        # HNSW index for user preferences embeddings
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS users_preferences_embedding_idx 
+            ON users USING hnsw (preferences_embedding vector_cosine_ops)
+        """)
+        logger.info("✓ Created index: users_preferences_embedding_idx")
+        
+        # HNSW index for destination description embeddings
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS destinations_description_embedding_idx 
+            ON destinations USING hnsw (description_embedding vector_cosine_ops)
+        """)
+        logger.info("✓ Created index: destinations_description_embedding_idx")
+        
+        # HNSW index for activity embeddings
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS activities_activity_embedding_idx 
+            ON activities USING hnsw (activity_embedding vector_cosine_ops)
+        """)
+        logger.info("✓ Created index: activities_activity_embedding_idx")
+        
+        # HNSW index for activity requirements embeddings
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS activities_requirements_embedding_idx 
+            ON activities USING hnsw (requirements_embedding vector_cosine_ops)
+        """)
+        logger.info("✓ Created index: activities_requirements_embedding_idx")
+        
         conn.commit()
-        logger.info("✅ All tables created successfully")
+        logger.info("✅ All tables and vector indexes created successfully")
         
     except Exception as e:
         conn.rollback()
