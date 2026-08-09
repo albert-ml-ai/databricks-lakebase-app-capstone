@@ -1,0 +1,44 @@
+# Databricks Workflow that runs notebooks/ingest_weather_alert_embeddings
+# every 30 minutes to keep weather alerts and embeddings fresh.
+#
+# The notebook:
+# 1. Fetches active weather alerts from NWS API for configured states
+# 2. Upserts into weather_documents (updates existing, inserts new)
+# 3. Computes headline embeddings -> weather_documents_embeddings
+# 4. Computes description chunk embeddings -> weather_documents_chunk_embeddings
+#
+# Deploy: databricks bundle deploy -t dev
+# Run once manually: databricks bundle run ingest_weather_alert_embeddings_job -t dev
+
+resources:
+  jobs:
+    ingest_weather_alert_embeddings_job:
+      name: "[${bundle.target}] Ingest Weather Alert Embeddings"
+
+      # Runs every 30 minutes to keep alerts fresh
+      # Weather conditions can change rapidly, so frequent updates are valuable
+      schedule:
+        quartz_cron_expression: "0 */30 * * * ?"
+        timezone_id: "UTC"
+        pause_status: PAUSED  # flip to UNPAUSED once you've validated a manual run
+
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+
+      max_concurrent_runs: 1
+
+      tasks:
+        - task_key: ingest_weather_alert_embeddings
+          notebook_task:
+            notebook_path: ../notebooks/ingest_weather_alert_embeddings
+            base_parameters:
+              alerts_table_name: "weather_documents"
+              embeddings_table_name: "weather_documents_embeddings"
+              chunk_embeddings_table_name: "weather_documents_chunk_embeddings"
+              embedding_model: "sentence-transformers/all-MiniLM-L6-v2"
+              nws_api_base_url: "https://api.weather.gov"
+              alerts_fetch_limit: "50"
+              max_requests_per_minute: "60"
+              chunk_size: "800"
+              chunk_overlap: "100"

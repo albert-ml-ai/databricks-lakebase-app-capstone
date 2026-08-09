@@ -1,0 +1,13 @@
+# Weather MCP Server App Configuration
+# Exposes Open-Meteo weather tools via MCP protocol
+
+command:
+  - "python"
+  - "weather_mcp_server.py"
+
+resources:
+  - name: requirements
+    source:
+      path: ./requirements.txt
+
+# No environment variables needed - Open-Meteo API is free and requires no keys

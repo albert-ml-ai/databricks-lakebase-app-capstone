@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""
+ONE-TIME SEED DATA SCRIPT - DO NOT RUN IN PRODUCTION OR DEPLOYMENT PIPELINE
+
+notebook to create tables in lakebase and populate them with sample data = deterministic bootstrap, run once.
+-	Create all 7 Lakebase tables if they don't exist.
+    -	users
+    -	trips
+    -	destinations
+    -	activities
+    -	itinerary_items
+    -	weather_snapshots
+    -	packing_items
+-	creates in users table in lakebase a single user with notes/preferences (if not exists)
+-	creates in trips table in lakebase a single user-trip (if not exists)
+
+DO NOT:
+- Include this in app.py startup logic
+- Run this automatically during deployment
+- Commit this as part of the application runtime
+
+TO USE:
+1. Set Lakebase connection parameters below
+2. Run this script manually: python 01_seed.py
+3. The script is idempotent - it checks for existing tables & data before inserting
+"""
+
+import logging
+import sys
+import os
+from datetime import datetime, timedelta
+
+import psycopg2
+from psycopg2.extras import execute_values
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Lakebase connection parameters - update these with your actual values
+DB_HOST = os.getenv("LAKEBASE_HOST", "your-lakebase-host.databricks.com")
+DB_PORT = os.getenv("LAKEBASE_PORT", "5432")
+DB_NAME = os.getenv("LAKEBASE_DATABASE", "postgres")
+DB_USER = os.getenv("LAKEBASE_USER", "your-username")
+DB_PASSWORD = os.getenv("LAKEBASE_PASSWORD", "your-password")
+
+
+def get_connection():
+    """Create and return a psycopg2 connection to Lakebase."""
+    return psycopg2.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        dbname=DB_NAME,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        sslmode='require'
+    )
+
+
+def create_tables():
+    """Create all required Lakebase tables if they don't exist."""
+    logger.info("Creating Lakebase tables...")
+    
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        
+        # Enable pgvector extension if not already enabled
+        logger.info("Enabling pgvector extension...")
+        cursor.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        
+        # 1. users table - stores user info and preferences with embeddings
+        logger.info("Creating users table...")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                name TEXT,
+                preferences TEXT,
+                preferences_embedding VECTOR(1536),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # 2. destinations table - stores location descriptions with embeddings
+        logger.info("Creating destinations table...")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS destinations (
+                location TEXT PRIMARY KEY,
+                description TEXT,
+                city_info JSONB,
+                description_embedding VECTOR(1536),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # 3. activities table - stores attraction information with embeddings
+        logger.info("Creating activities table...")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS activities (
+                activity_id SERIAL PRIMARY KEY,
+                location TEXT NOT NULL REFERENCES destinations(location),
+                name TEXT NOT NULL,
+                activity_type TEXT,
+                description TEXT,
+                requirements TEXT,
+                activity_embedding VECTOR(1536),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(location, name)
+            )
+        """)
+        
+        # 4. trips table - stores user trip information
+        logger.info("Creating trips table...")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS trips (
+                trip_id SERIAL PRIMARY KEY,
+                trip_name TEXT NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(user_id),
+                location TEXT NOT NULL REFERENCES destinations(location),
+                start_date DATE NOT NULL,
+                end_date DATE NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(trip_name, user_id)
+            )
+        """)
+        
+        # 5. weather_snapshots table - stores weather data for date/hour/location
+        logger.info("Creating weather_snapshots table...")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS weather_snapshots (
+                snapshot_id SERIAL PRIMARY KEY,
+                location TEXT NOT NULL REFERENCES destinations(location),
+                date DATE NOT NULL,
+                hour INTEGER NOT NULL,
+                temperature DECIMAL(5,2),
+                conditions TEXT,
+                precipitation DECIMAL(5,2),
+                wind_speed DECIMAL(5,2),
+                weather_data JSONB,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(date, hour, location)
+            )
+        """)
+        
+        # 6. itinerary_items table - stores planned activities per day
+        logger.info("Creating itinerary_items table...")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS itinerary_items (
+                item_id SERIAL PRIMARY KEY,
+                trip_id INTEGER NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+                user_id TEXT NOT NULL REFERENCES users(user_id),
+                date DATE NOT NULL,
+                activity_id INTEGER NOT NULL REFERENCES activities(activity_id),
+                time_slot TEXT,
+                reasoning TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(date, user_id, activity_id)
+            )
+        """)
+        
+        # 7. packing_items table - stores packing suggestions per day
+        logger.info("Creating packing_items table...")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS packing_items (
+                item_id SERIAL PRIMARY KEY,
+                trip_id INTEGER NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+                user_id TEXT NOT NULL REFERENCES users(user_id),
+                date DATE NOT NULL,
+                packing_item TEXT NOT NULL,
+                reasoning TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(date, user_id, packing_item)
+            )
+        """)
+        
+        conn.commit()
+        logger.info("✅ All tables created successfully")
+        
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"✗ Failed to create tables: {e}")
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def seed_sample_data():
+    """Insert sample user and trip data."""
+    logger.info("Seeding sample data...")
+    
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        
+        # Insert sample user (if not exists)
+        sample_user_id = "user_001"
+        sample_email = "traveler@example.com"
+        sample_preferences = "I enjoy outdoor activities, local cuisine, and historical sites. Prefer morning activities and vegetarian food options."
+        
+        cursor.execute("""
+            INSERT INTO users (user_id, email, name, preferences)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (user_id) DO NOTHING
+            RETURNING user_id
+        """, (sample_user_id, sample_email, "Sample Traveler", sample_preferences))
+        
+        user_inserted = cursor.fetchone()
+        if user_inserted:
+            logger.info(f"✓ Inserted sample user: {sample_user_id}")
+        else:
+            logger.info(f"ℹ User {sample_user_id} already exists")
+        
+        # Insert sample trip (if not exists)
+        sample_trip_name = "Amsterdam Spring Break 2025"
+        sample_location = "Amsterdam"
+        start_date = datetime.now() + timedelta(days=30)
+        end_date = start_date + timedelta(days=4)
+        
+        cursor.execute("""
+            INSERT INTO trips (trip_name, user_id, location, start_date, end_date)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (trip_name, user_id) DO NOTHING
+            RETURNING trip_id
+        """, (sample_trip_name, sample_user_id, sample_location, start_date, end_date))
+        
+        trip_inserted = cursor.fetchone()
+        if trip_inserted:
+            logger.info(f"✓ Inserted sample trip: {sample_trip_name}")
+        else:
+            logger.info(f"ℹ Trip '{sample_trip_name}' for user {sample_user_id} already exists")
+        
+        conn.commit()
+        logger.info("\n✅ Seed data complete!")
+        
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"✗ Failed to seed data: {e}")
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def verify_setup():
+    """Verify tables and data were created successfully."""
+    logger.info("\nVerifying setup...")
+    
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        
+        tables = ['users', 'destinations', 'activities', 'trips', 'weather_snapshots', 'itinerary_items', 'packing_items']
+        
+        for table in tables:
+            cursor.execute(f"SELECT COUNT(*) FROM {table}")
+            count = cursor.fetchone()[0]
+            logger.info(f"  {table}: {count} rows")
+        
+    except Exception as e:
+        logger.error(f"✗ Verification failed: {e}")
+    finally:
+        cursor.close()
+        conn.close()
+
+
+if __name__ == "__main__":
+    try:
+        logger.info("Starting Lakebase setup...\n")
+        create_tables()
+        seed_sample_data()
+        verify_setup()
+        logger.info("\n🎉 Setup complete! Your Lakebase database is ready.")
+    except KeyboardInterrupt:
+        logger.info("\n⚠ Setup interrupted by user.")
+        sys.exit(1)
+    except Exception as e:
+        logger.error(f"\n❌ Setup failed: {e}")
+        sys.exit(1)
