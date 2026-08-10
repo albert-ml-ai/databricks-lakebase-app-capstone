@@ -1,23 +1,54 @@
-# Databricks Asset Bundle config for this project.
-# Deploy with: databricks bundle deploy -t dev   (or -t prod)
-# This wires up the ingest & embeddings notebook as a scheduled Workflow
-# (see resources/*.yml).
-
 bundle:
-  name: databricks-lakebase-app-day-2
+  name: databricks_lakebase_app_capstone
 
-include:
-  - resources/*.yml
+resources:
+  apps:
+    lakebase_capstone_app:
+      name: "${workspace.current_user.domain_friendly_name}-lakebase-capstone"
+      description: "Lakebase Capstone Agent Application"
+      source_code_path: ./
+      config:
+        command: ["uv", "run", "start-app"]
+        env:
+          - name: MLFLOW_TRACKING_URI
+            value: "databricks"
+          - name: MLFLOW_REGISTRY_URI
+            value: "databricks-uc"
+          - name: API_PROXY
+            value: "http://localhost:8000/invocations"
+          - name: CHAT_APP_PORT
+            value: "3000"
+          - name: CHAT_PROXY_TIMEOUT_SECONDS
+            value: "300"
+          - name: MLFLOW_EXPERIMENT_ID
+            value_from: "experiment"
+          - name: LAKEBASE_URL
+            value_from: "lakebase_url_secret"
+
+      # Resources which this app has access to
+      resources:
+        - name: 'experiment'
+          experiment:
+            experiment_id: ""
+            permission: 'CAN_MANAGE'
+        - name: 'lakebase_url_secret'
+          secret:
+            scope: ""
+            key: "lakebase-url"
+            permission: 'READ'
 
 targets:
   dev:
     mode: development
     default: true
-    workspace:
-      host: https://<your-workspace-instance>.cloud.databricks.com
+    # workspace:
+    #   host: https://...
 
   prod:
     mode: production
-    workspace:
-      host: https://<your-workspace-instance>.cloud.databricks.com
-      root_path: /Shared/.bundle/${bundle.name}/${bundle.target}
+    # workspace:
+    #   host: https://...
+    resources:
+      apps:
+        lakebase_capstone_app:
+          name: lakebase-capstone-app
