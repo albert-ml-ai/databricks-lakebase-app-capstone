@@ -1,49 +1,163 @@
-# Massive + Lakebase Databricks App Boilerplate
+# Capstone AI Activity Planner
 
-A minimal Databricks App that:
-- Connects to **Lakebase** (Databricks-managed Postgres) using a single `LAKEBASE_URL` secret (a native Postgres role with a static password)
-- Calls the **Massive API** (large paginated dataset) using a key stored in a Databricks secret scope
-- Syncs Massive API data into Lakebase in batches
-- Exposes a small Flask API to trigger syncs and read synced records
+An intelligent travel planning Databricks App that combines Spark data pipelines, third-party APIs, unstructured data processing, and an AI agent to help users plan trips to Dutch cities with personalized itineraries, weather insights, and packing recommendations.
+
+## Capstone Requirements Mapping
+
+| Capstone Requirement | Component in Our Project | What It Does |
+| --- | --- | --- |
+| A data pipeline in Spark | Spark ingestion + processing notebook | Calls Open-Meteo and Wikimedia APIs, transforms JSON with Spark, writes data to Lakebase |
+| Third-party API | Open-Meteo + Wikimedia | Geocoding, weather, air quality, destination information and attractions |
+| Processing unstructured data | Embedding pipeline | Embeds destination descriptions, attraction descriptions, activity requirements and user notes |
+| Databricks App with frontend | Trip Planner Databricks App | Users manage trips/preferences and see destinations, weather, itinerary and packing list |
+| AI agent with retrieval + actions | Llama agent + MCP server/tools | Searches activities/context and writes changes to itinerary/packing data |
+
+## Data Flow
+
+1. **Pre-seeding destinations and attractions**: Destination descriptions and attraction information are pre-loaded for 10 major Dutch cities (if not yet exist) and missing embeddings are computed every 15 minutes. Destinations with descriptions go to `destinations` table; attraction information with activity requirements go to `activities` table.
+
+2. **User creates a trip**:
+   * Location (only one of 10 major Dutch cities), dates, and user-specific notes (preferences as free text)
+   * User (must be unique) written to `users` together with notes/preferences as free text (embeddings computed and stored as VECTOR column)
+   * Trip name + user (together must be unique) written to `trips` with `start_date` and `end_date`
+   * Location (must be unique) written to `destinations` if that location does not exist (also fetches descriptions and attraction information, computes embeddings and stores as VECTOR column)
+   * Date, hour, location (together must be unique, without user ID) written to `weather_snapshots` (if not yet exist) together with fetched weather data (JSON → struct fields) for that date & location
+
+3. **Agent plans itineraries**: The agent plans itineraries and packing items for a single day (minimum 1 and maximum 3 itineraries per day):
+   * Writes the activity to `itinerary_items` (unique on date, user, activity) with reasoning why
+   * Writes packing items to `packing_items` (unique on date, user, packing_item) with very short reasoning why
+
+4. **User views itinerary**: The UI frontend shows the itinerary for a day with packing items.
+
+5. **User manages itinerary**: User can remove itineraries with a button or ask the agent to reschedule the itinerary. The agent must be able to remove itineraries upon user's request.
 
 ## Files
 
-- `app.py` - Flask app: `/healthz`, `/records` (GET), `/sync` (POST), `/watchlist` (GET/POST/DELETE), `/news/sync` (POST)
-- `lakebase.py` - Lakebase connection helper (single `LAKEBASE_URL`, psycopg2 + SQLAlchemy)
-- `massive_client.py` - Massive API client: pagination generator for large datasets, `get_latest_price`, `get_news`
-- `setup_secrets.py` - One-time script to create the secret scopes and store the Massive API key + Lakebase URL
-- `app.yaml` - Databricks App deployment config (command + env vars)
-- `templates/index.html` - Watchlist UI (add + remove tickers)
-- `notebooks/ingest_ticker_news_embeddings.py` - Self-contained ETL notebook: reads tickers from the `watchlist` table, fetches news for those tickers directly from Massive (rate-limited to 5 requests/min for the free API tier) into `ticker_news_documents`, computes title/description embeddings into `ticker_news_embeddings`, and fetches + chunks + embeds each article's full body (via `trafilatura`) into `ticker_news_chunk_embeddings` (pgvector)
-- `databricks.yml` + `resources/ingest_ticker_news_embeddings_job.yml` - Databricks Asset Bundle config that schedules the notebook above as a Workflow (see [Scheduling the embeddings notebook](#scheduling-the-embeddings-notebook-as-a-databricks-workflow))
-- `.env.example` - Local dev env var template (copy to `.env`, do not commit real values)
+* `app.py` - Flask app with frontend UI for trip planning
+* `lakebase.py` - Lakebase connection helper (single `LAKEBASE_URL`, psycopg2 + SQLAlchemy)
+* `setup_secrets.py` - One-time script to create the secret scope and store the Lakebase URL (**Note**: No API key required)
+* `app.yaml` - Databricks App deployment config (command + env vars)
+* `templates/` - HTML templates for the trip planner UI
+* `01_seed.py` - Creates Lakebase tables and populates sample data (deterministic bootstrap, run once)
+* `02_scheduled_ingest.py` - Main Spark data pipeline for ingesting destinations, attractions, and weather
+* `03_compute_embeddings.py` - Reusable embedding pipeline for generating vectors from text
+* `mcp_server/` - MCP server implementation (see `mcp_server/README.md` for details)
+* `databricks.yml` + `resources/ingest_weather_alert_embeddings_job.yml` - Declarative Automation Bundle config that schedules the ingestion notebook as a Workflow
+* `.env.example` - Local dev env var template (copy to `.env`, do not commit real values)
 
-## Step-by-step setup
+## Notebooks
 
-### 1. Create a Massive.com account and get an API key
+### `01_seed.py`
+Deterministic bootstrap script (run once):
+* Creates all 7 Lakebase tables if they don't exist:
+  * `users`
+  * `trips`
+  * `destinations`
+  * `activities`
+  * `itinerary_items`
+  * `weather_snapshots`
+  * `packing_items`
+* Creates a single user with notes/preferences in `users` table (if not exists)
+* Creates a single user-trip in `trips` table (if not exists)
 
-1. Go to [https://massive.com](https://massive.com) and sign up for a new account (or log in if you already have one).
-2. Once logged in, open your account/workspace **Settings** (or **Developer** / **API** section, depending on Massive's current UI).
-3. Find **API Keys** and click **Create API Key** (or **Generate New Key**).
-4. Give the key a name (e.g. `databricks-app`) and copy the generated key value immediately — most providers only show it once.
-5. Keep this key handy for step 3 (Store your secrets) below. Do **not** put it in code, `.env` committed to git, or anywhere else in plaintext.
+### `02_scheduled_ingest.py`
+Main Spark data pipeline:
+* Ensures the predefined 10 Dutch destinations exist, otherwise inserts them (without description):
+  ```python
+  cities = [
+      "Amsterdam",
+      "Rotterdam",
+      "The Hague",
+      "Utrecht",
+      "Maastricht",
+      "Delft",
+      "Haarlem",
+      "Leiden",
+      "Groningen",
+      "Eindhoven",
+  ]
+  ```
+* Fetches/updates destination descriptions from Wikimedia for any destinations without description
+* Fetches/updates attractions for those destinations if not exists
+* Uses `ai_query()` to generate activity requirements text with this prompt:
+  ```
+  Based only on the activity title and description below, generate concise activity requirements for a travel-planning application.
+  Cover these aspects:
+  - Indoor/outdoor: classify as indoor, outdoor, or mixed.
+  - Weather suitability: mention relevant weather conditions only when they can reasonably be inferred.
+  - Physical effort: classify as low, moderate, or high when inferable.
+  - Equipment: mention only equipment that can reasonably be inferred as useful or required.
+  - Accessibility: mention only accessibility information explicitly stated or reasonably inferable. Do not invent specific accessibility facilities.
 
-> If Massive's console differs from the steps above, look for **API Keys**, **Tokens**, or **Credentials** under your account/organization settings — the key is what authenticates requests to `https://api.massive.com` in `massive_client.py`.
+  Rules:
+  - Do not invent factual details about the attraction.
+  - If something cannot be inferred, omit it.
+  - Keep the result to a maximum of 2 short sentences.
+  - Return only the activity requirements, without headings or explanation.
 
-### 2. Create a Lakebase instance and a native-password role
+  Title: {title}
+  Description: {extract}
+  ```
+* Upserts attractions into `activities` table
+* Fetches/updates weather + air-quality snapshots:
+  * First geo-codes from city to lat/lon with `https://geocoding-api.open-meteo.com/v1/search?name=Amsterdam&count=1&language=en&format=json` (replace Amsterdam with city name, space in "The Hague" with %20)
+* Calls the embedding logic for newly inserted/changed text by invoking `03_compute_embeddings.py`
+
+### `03_compute_embeddings.py`
+Reusable embedding pipeline:
+* Computes embeddings for `users.notes`, `destinations.description`, `activities.information`, and `activities.requirements` that have no embeddings (`<text> IS NOT NULL AND embedding IS NULL`)
+* Writes embeddings as additional VECTOR column to their corresponding Lakebase tables
+* Can also be used after new users or destinations are entered in the UI
+
+### Scheduled Job
+`resources/ingest_destinations_attractions_embeddings.py` runs `02_scheduled_ingest.py` every 60 minutes consecutively.
+
+## APIs
+
+### Open-Meteo Geocoding API
+Used when a destination is created to provide lat/lon.
+* Example: `https://geocoding-api.open-meteo.com/v1/search?name=Amsterdam&count=1&language=en&format=json`
+
+### Open-Meteo Weather API
+Stores hourly conditions:
+* `temperature`
+* `precipitation`
+* `rain`
+* `weather_code`
+* `wind_speed`
+* Example: `https://api.open-meteo.com/v1/forecast?latitude=52.3676&longitude=4.9041&hourly=temperature_2m,precipitation,rain,weather_code,wind_speed_10m&timezone=Europe%2FAmsterdam` (Amsterdam)
+
+### Open-Meteo Air Quality API
+Stores:
+* AQI (Air Quality Index)
+* PM2.5
+* PM10
+* UV Index
+* Pollen (alder, birch, grass, mugwort, ragweed)
+* Example: `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=52.3676&longitude=4.9041&hourly=european_aqi,pm2_5,pm10,uv_index,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,ragweed_pollen&timezone=Europe%2FAmsterdam` (Amsterdam)
+
+### Wikimedia API
+Provides unstructured content for embeddings (in addition to UI-entered user notes):
+* **Destination descriptions**: `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=true&explaintext=true&titles=Amsterdam&format=json`
+* **Attraction names and descriptions**: `https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggscoord=52.3676%7C4.9041&ggsradius=10000&ggslimit=50&ggsnamespace=0&prop=extracts%7Ccoordinates&exintro=true&explaintext=true&format=json` (Amsterdam lat/lon)
+* **Requirements**: Derived with `ai_query()` (see prompt above)
+
+## Step-by-Step Setup
+
+### 1. Create a Lakebase instance and a native-password role
 
 1. In your Databricks workspace, go to **Catalog** (left sidebar) and select the **Lakebase** tab (or search "Lakebase" in the workspace search bar).
 2. Click **Create Lakebase instance** (sometimes labeled **Create database instance**).
-   - Give it a name (e.g. `massive-sync-db`).
-   - Choose the capacity/compute size and region appropriate for your workload (defaults are fine to start).
-   - Click **Create** and wait for the instance to reach the **Available**/**Running** state.
+   * Give it a name (e.g. `trip-planner-db`).
+   * Choose the capacity/compute size and region appropriate for your workload (defaults are fine to start).
+   * Click **Create** and wait for the instance to reach the **Available**/**Running** state.
 3. Open the newly created instance, then go to the **Roles & Databases** tab (sometimes called **Permissions** or **Roles**).
 4. **Enable native (password) authentication** for the instance if it isn't already on:
-   - Look for an authentication setting such as **Native passwords** or **Password authentication** and toggle/enable it. By default some Lakebase instances only support OAuth/token-based auth — you need password auth enabled so the role below gets a static password instead of a short-lived token.
+   * Look for an authentication setting such as **Native passwords** or **Password authentication** and toggle/enable it. By default some Lakebase instances only support OAuth/token-based auth — you need password auth enabled so the role below gets a static password instead of a short-lived token.
 5. **Create a new role**:
-   - Click **Add role** / **Create role**.
-   - Choose **Password** as the authentication method (not OAuth).
-   - Name the role (e.g. `massive_app`) and let Databricks generate (or set) a password.
+   * Click **Add role** / **Create role**.
+   * Choose **Password** as the authentication method (not OAuth).
+   * Name the role (e.g. `trip_planner_app`) and let Databricks generate (or set) a password.
 6. **Copy the connection URL** shown for the role. It will look like:
 
    ```
@@ -52,11 +166,13 @@ A minimal Databricks App that:
 
    Keep this URL — you'll paste it into `setup_secrets.py`'s prompt in the next step.
 
-### 3. Store your secrets
+### 2. Store your Lakebase URL secret
 
-Run once from a **Databricks notebook** in your workspace (no CLI needed):
+Run the `setup_secrets.py` script once to store your Lakebase URL:
 
-1. Create a new notebook (or open the Git folder you'll create in step 5, once it's cloned) and attach it to any running cluster.
+**Note**: No API key is required for this project.
+
+1. Create a new notebook (or open the Git folder you'll create later, once it's cloned) and attach it to any running cluster.
 2. In a cell, run:
 
    ```python
@@ -66,10 +182,57 @@ Run once from a **Databricks notebook** in your workspace (no CLI needed):
    or open a terminal from the notebook (**Run** > **Open terminal**, if enabled on your cluster) and run `python setup_secrets.py` there.
 
 This prompts (via `getpass`, so nothing is echoed or written to disk/shell history) for:
-- Your **Massive API key** (from step 1) → stored as secret `massive/api-key`
-- Your **Lakebase connection URL** (from step 2) → stored as secret `database/lakebase-url`
+* Your **Lakebase connection URL** (from step 1) → stored as secret `database/lakebase-url`
 
-### 4. Configure environment variables (local dev)
+### 3. Run the seed script
+
+Run `01_seed.py` once to create all Lakebase tables and populate them with sample data:
+
+```python
+%run ./01_seed.py
+```
+
+### 4. Deploy the MCP server as a Databricks App
+
+1. **Create an MCP starter app** in Databricks:
+   * In the Databricks workspace, navigate to **Apps** (under Compute in the sidebar).
+   * Click **Create app** and choose **MCP Starter** template.
+   * Give it a name (e.g. `trip-planner-mcp-server`).
+   * Wait for the initial app to be created.
+
+2. **Switch the source to your repo**:
+   * Once the MCP starter app is created, go to its settings.
+   * Change the source code location to point to the `mcp_server/` directory in this repository.
+   * Deploy the app.
+
+3. **Note the MCP server URL** for the next step.
+
+For detailed MCP server implementation, see `mcp_server/README.md`.
+
+### 5. Create the agent in Genie Playground
+
+1. **Open Genie Playground**:
+   * In Databricks, navigate to **Genie** or **AI Playground**.
+   * Create a new agent.
+
+2. **Configure the agent**:
+   * Attach the MCP server (deployed in step 4) to the agent.
+   * Configure the agent with the appropriate prompt and instructions for trip planning.
+   * Test the agent in the playground to ensure it can search activities, retrieve context, and write changes to itinerary/packing data.
+
+3. **Deploy the agent as a Databricks App**:
+   * Once tested, deploy the agent from the playground as a Databricks App.
+   * Note the agent app name/URL.
+
+### 6. Copy files into the repo and customize the UI
+
+1. **Copy the generated agent files** from the Genie deployment into this repository.
+2. **Edit the UI files** in `templates/` to match your desired frontend design and integrate with the agent.
+3. **Update `app.py`** to wire up the agent endpoints and UI routes.
+
+**Note**: Endpoints are to be decided based on your specific requirements.
+
+### 7. Configure environment variables (local dev)
 
 Copy `.env.example` to `.env` and paste your Lakebase URL as `LAKEBASE_URL` for local runs:
 
@@ -79,226 +242,150 @@ cp .env.example .env
 
 For deployment, `app.yaml` already pulls `LAKEBASE_URL` from the `database/lakebase-url` secret automatically — no manual editing needed there.
 
-### 5. Install dependencies
+### 8. Install dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 6. Run locally
+### 9. Run locally
 
 ```bash
 python app.py
 ```
 
-### 7. Create a Git folder in Databricks and deploy the app (no CLI required)
+### 10. Create a Git folder in Databricks and deploy the trip planner app
 
 All of this is done through the Databricks workspace UI:
 
 1. **Create a Git folder**:
-   - In the Databricks workspace sidebar, click **Workspace** > **Create** > **Git folder** (in older UIs this is called **Repos** > **Add Repo**).
-   - Paste the Git URL of this project's repository (e.g. your GitHub/GitLab remote for this codebase).
-   - Choose a folder name and click **Create Git folder**. Databricks will clone the repo directly into your workspace — this becomes the source for your app.
+   * In the Databricks workspace sidebar, click **Workspace** > **Create** > **Git folder** (in older UIs this is called **Repos** > **Add Repo**).
+   * Paste the Git URL of this project's repository (e.g. your GitHub/GitLab remote for this codebase).
+   * Choose a folder name and click **Create Git folder**. Databricks will clone the repo directly into your workspace — this becomes the source for your app.
 
 2. **Create the Databricks App**:
-   - In the sidebar, go to **Compute** > **Apps** (or search "Apps" in the workspace search bar).
-   - Click **Create app**, then choose **Custom** (or "From scratch").
-   - Give the app a name (e.g. `massive-lakebase-sync`).
+   * In the sidebar, go to **Compute** > **Apps** (or search "Apps" in the workspace search bar).
+   * Click **Create app**, then choose **Custom** (or "From scratch").
+   * Give the app a name (e.g. `trip-planner-app`).
 
 3. **Point the app at your Git folder**:
-   - When prompted for the source code location, select **Workspace files** / **Git folder** and browse to the Git folder you created in step 1 (the folder containing `app.py` and `app.yaml`).
-   - Databricks will read `app.yaml` from that folder automatically to configure the `command` and `env` (including the `LAKEBASE_URL`, `MASSIVE_API_BASE_URL`, and secret scope/key references).
+   * When prompted for the source code location, select **Workspace files** / **Git folder** and browse to the Git folder you created in step 1 (the folder containing `app.py` and `app.yaml`).
+   * Databricks will read `app.yaml` from that folder automatically to configure the `command` and `env` (including the `LAKEBASE_URL` and secret scope/key references).
 
 4. **Deploy**:
-   - Click **Deploy** (or **Create and deploy**) in the Apps UI. Databricks will build and start the app using the Git folder's current contents — no `databricks` CLI commands are needed.
-   - Whenever you update the code, pull the latest changes into the Git folder (**Git folder** > **Pull**, via the UI) and click **Deploy** again in the Apps UI to redeploy.
+   * Click **Deploy** (or **Create and deploy**) in the Apps UI. Databricks will build and start the app using the Git folder's current contents — no `databricks` CLI commands are needed.
+   * Whenever you update the code, pull the latest changes into the Git folder (**Git folder** > **Pull**, via the UI) and click **Deploy** again in the Apps UI to redeploy.
 
-5. Once deployed, open the app's URL from the Apps UI and hit `GET /healthz` to confirm it's running, then try `POST /sync` to pull data from Massive into Lakebase.
+5. Once deployed, open the app's URL from the Apps UI to access the trip planner interface.
 
 ## Endpoints
 
-- `GET /healthz` - health check
-- `GET /records?limit=100` - read synced records from Lakebase
-- `POST /sync?batch_size=500` with optional JSON body `{"path": "/records"}` - pull from Massive API and upsert into Lakebase
-- `GET /watchlist` - get the current user's watchlist symbols with last known price
-- `POST /watchlist` - add/update a symbol on the current user's watchlist
-- `DELETE /watchlist/<symbol>` - remove a symbol from the current user's watchlist
-- `POST /news/sync` with optional JSON body `{"tickers": ["AAPL", "MSFT"], "limit": 50}` - pull recent news per ticker from Massive and upsert into `ticker_news_documents`
+**Note**: Endpoints are to be decided based on specific requirements. The following are placeholders:
 
-## Scheduling the embeddings notebook as a Databricks Workflow
+* `GET /healthz` - Health check
+* `GET /trips` - List trips for the current user
+* `POST /trips` - Create a new trip
+* `GET /trips/<trip_id>/itinerary` - Get itinerary for a specific trip and day
+* `POST /trips/<trip_id>/itinerary` - Agent endpoint to add/update itinerary items
+* `DELETE /trips/<trip_id>/itinerary/<item_id>` - Remove an itinerary item
+* `GET /trips/<trip_id>/packing` - Get packing list for a specific trip
+* `GET /destinations` - List available destinations
+* `GET /weather/<location>/<date>` - Get weather snapshot for location and date
 
-`notebooks/ingest_ticker_news_embeddings.py` is a self-contained ETL: it reads the distinct
-tickers from the `watchlist` table, fetches news for those tickers directly from Massive
-(serially, rate-limited to `max_requests_per_minute` - 5/min by default, matching the free
-Massive API tier's strict limits), and upserts them into `ticker_news_documents`. It then turns
-those rows into vector embeddings in `ticker_news_embeddings` (title + description) and
-`ticker_news_chunk_embeddings` (chunks of the full article body, fetched from each article's
-`article_url` and extracted with `trafilatura`). You can run it on a schedule two ways — pick
-whichever fits your setup:
+## Scheduling the Ingestion Notebook as a Databricks Workflow
 
-### Option A: Databricks Asset Bundle (CLI, version-controlled)
+`02_scheduled_ingest.py` is the main Spark data pipeline: it ensures the 10 Dutch destinations exist, fetches/updates destination descriptions and attractions from Wikimedia, generates activity requirements with `ai_query()`, and fetches/updates weather + air-quality snapshots from Open-Meteo. It then calls `03_compute_embeddings.py` to compute embeddings for any new or changed text.
 
-This repo already includes bundle config for this: `databricks.yml` +
-`resources/ingest_ticker_news_embeddings_job.yml`. This is the recommended path if you want the
-job definition tracked in git alongside the code.
+You can schedule this notebook to run every 60 minutes using one of these two methods:
 
-1. Set the real workspace URL in `databricks.yml` (replace `<your-workspace-instance>`).
-2. Deploy: `databricks bundle deploy -t dev`
-3. Test it once manually: `databricks bundle run ingest_ticker_news_embeddings_job -t dev`
-4. Once you've confirmed a successful run, flip `pause_status: PAUSED` to `pause_status: UNPAUSED`
-   in `resources/ingest_ticker_news_embeddings_job.yml` and redeploy to turn on the daily schedule.
+### Option A: Declarative Automation Bundle (CLI, version-controlled)
 
-### Option B: Workflows UI (no CLI required)
+This repo already includes bundle config for this: `databricks.yml` + `resources/ingest_weather_alert_embeddings_job.yml`. This is the recommended path if you want the job definition tracked in version control.
 
-If you'd rather not use the CLI, you can create the equivalent job by hand in the Databricks UI:
-
-1. **Get the notebook into your workspace**: if you already created a Git folder for this repo
-   (see step 7 above), the notebook is already there at `notebooks/ingest_ticker_news_embeddings.py`.
-   Otherwise, upload/import it via **Workspace** > **Create** > **Notebook** > **Import**.
-2. **Create the job**: go to **Workflows** (left sidebar) > **Jobs** > **Create Job**.
-3. **Add a task**:
-   - Task type: **Notebook**.
-   - Notebook path: browse to `notebooks/ingest_ticker_news_embeddings.py` in your Git folder.
-   - Cluster: choose **New job cluster** (a small general-purpose cluster is enough) or an existing
-     cluster/serverless, if available.
-   - Under **Parameters**, add the same widget values the notebook expects:
-     - `watchlist_table_name` = `watchlist`
-     - `news_table_name` = `ticker_news_documents`
-     - `embeddings_table_name` = `ticker_news_embeddings`
-     - `chunk_embeddings_table_name` = `ticker_news_chunk_embeddings`
-     - `embedding_model` = `sentence-transformers/all-MiniLM-L6-v2`
-     - `massive_secret_scope` = `massive`
-     - `massive_secret_key` = `api-key`
-     - `massive_api_base_url` = `https://api.massive.com`
-     - `news_fetch_limit` = `50`
-     - `max_requests_per_minute` = `5`
-     - `chunk_size` = `800`
-     - `chunk_overlap` = `100`
-4. **Add a schedule**: click **Add trigger** on the job, choose **Scheduled**, and set it to run
-   daily (e.g. 6:00 AM UTC) using either the simple picker or a cron expression
-   (`0 0 6 * * ?`, timezone UTC).
-5. **Add a failure notification**: under **Notifications**, add your email/Slack webhook for
-   on-failure alerts.
-6. Click **Create** and optionally **Run now** to validate the job before its first scheduled run.
-
-Both options produce the same result — a Databricks Workflow that runs the notebook and refreshes
-`ticker_news_embeddings`. The Asset Bundle keeps the definition in git and reproducible across
-workspaces; the UI path is quicker for a one-off class demo but isn't tracked in version control.
-
-## Weather Alert Embeddings Pipeline
-
-The `notebooks/ingest_weather_alert_embeddings` notebook ingests weather alerts from the National Weather Service (NWS) API and creates vector embeddings for RAG applications. Unlike the ticker news pipeline, the NWS API is free and requires no authentication.
-
-### Setup
-
-1. **Run the SQL setup scripts** in your Lakebase database (see `sql/README.md`):
-   - `sql/01_setup_weather_documents_table.sql` - creates the base weather alerts table
-   - `sql/02_setup_weather_documents_embeddings_table.sql` - creates headline embeddings table (replace `{{EMBEDDING_DIM}}` with 384)
-   - `sql/03_setup_weather_documents_chunk_embeddings_table.sql` - creates description chunk embeddings table (replace `{{EMBEDDING_DIM}}` with 384)
-
-2. **Configure locations** - Edit the `locations_to_monitor` list in the notebook (default: CA, NY, FL, TX)
-
-3. **Run the notebook** - Execute all cells to:
-   - Fetch active weather alerts from NWS for configured states
-   - Store raw alerts in `weather_documents`
-   - Compute embeddings on alert headlines
-   - Chunk and embed detailed alert descriptions
-
-4. **Cast arrays to vectors** - After the notebook completes, run in your Lakebase database:
-   ```sql
-   UPDATE weather_documents_embeddings SET embedding = embedding::vector WHERE embedding IS NOT NULL;
-   UPDATE weather_documents_chunk_embeddings SET embedding = embedding::vector WHERE embedding IS NOT NULL;
+1. Install the Databricks CLI: `pip install databricks-cli`
+2. Configure authentication: `databricks configure`
+3. Deploy the bundle:
+   ```bash
+   cd /path/to/databricks-lakebase-app-capstone
+   databricks bundle deploy --target dev
    ```
+4. The job will appear in your workspace under **Workflows** → **Jobs**, named according to the bundle config.
+5. To run manually: `databricks bundle run ingest_weather_alert_embeddings --target dev`
+6. To update the job after code changes, re-run `databricks bundle deploy --target dev`.
 
-The pipeline creates two types of embeddings:
-- **Headline embeddings** - Fast semantic search across alert titles
-- **Description chunk embeddings** - Detailed RAG retrieval from full alert descriptions
+### Option B: Manual Job Creation (UI)
 
-### Scheduling the Weather Alerts Job
+If you prefer not to use the CLI:
 
-Weather conditions change rapidly, so the pipeline should run frequently. The repo includes a Databricks Asset Bundle job that runs every 30 minutes:
+1. In Databricks, go to **Workflows** → **Jobs** → **Create job**.
+2. Set the task:
+   * **Type**: Notebook
+   * **Path**: `/Users/<your-email>/databricks-lakebase-app-capstone/02_scheduled_ingest.py`
+   * **Cluster**: Choose an existing cluster or configure a new job cluster (recommend a small single-node cluster with Databricks Runtime ML for `ai_query()` support)
+3. Set the schedule:
+   * **Schedule**: Every 60 minutes (or use cron: `0 * * * *` for hourly)
+4. Save and enable the job.
 
-**Option A: Databricks Asset Bundle (Recommended)**
+## Database Schema
 
-1. The job is already defined in `resources/ingest_weather_alert_embeddings_job.yml`
-2. Deploy: `databricks bundle deploy -t dev`
-3. Test manually: `databricks bundle run ingest_weather_alert_embeddings_job -t dev`
-4. Once validated, flip `pause_status: PAUSED` to `pause_status: UNPAUSED` in the YAML and redeploy
+The `01_seed.py` script creates 7 tables in Lakebase:
 
-**Option B: Workflows UI**
+1. **`users`**: User profiles with preferences/notes (VECTOR column for embeddings)
+2. **`trips`**: Trips with user, location, start/end dates
+3. **`destinations`**: Dutch cities with descriptions (VECTOR column for embeddings)
+4. **`activities`**: Attractions with information and requirements (VECTOR columns for embeddings)
+5. **`itinerary_items`**: Planned activities per user/date with reasoning
+6. **`weather_snapshots`**: Hourly weather and air quality data per location/date
+7. **`packing_items`**: Packing recommendations per user/date with reasoning
 
-Create a job manually:
-1. **Workflows** > **Jobs** > **Create Job**
-2. Task type: **Notebook**, path: `notebooks/ingest_weather_alert_embeddings`
-3. Schedule: **Scheduled**, cron: `0 */30 * * * ?` (every 30 minutes)
-4. Parameters: Use the same values from the YAML `base_parameters` section
-5. Compute: Serverless (default) or a small job cluster
+## MCP Server
 
-**Why every 30 minutes?**
-- Weather alerts update frequently (new storms, severity changes, expirations)
-- The notebook uses upsert logic, so re-running is efficient
-- Embedding overhead is minimal (typically <500 alerts across 4 states)
-- Keeps semantic search results fresh for RAG applications
+The MCP (Model Context Protocol) server provides tools for the AI agent to:
+* Search activities by semantic similarity (using vector embeddings)
+* Retrieve contextual information (weather, user preferences, destination details)
+* Write changes to itinerary and packing data
+* Remove itinerary items upon user request
 
-## Enabling Change Data Feed (CDF) for Postgres tables
+For detailed MCP server implementation and available tools, see [`mcp_server/README.md`](mcp_server/README.md).
 
-Lakebase supports **Change Data Feed (CDF)**, a managed way to stream row-level inserts/updates/deletes
-from your Lakebase Postgres tables into Unity Catalog Delta tables (no Debezium, no custom connectors).
-CDF is enabled per-**schema** in the `databricks_postgres` database, and every table in that schema that
-meets two conditions is picked up automatically: it has `REPLICA IDENTITY FULL` set, and it has at least
-one row.
+## Development Workflow
 
-> **Note:** CDF is only available on paid Databricks accounts — it is not supported on the free
-> Databricks Community Edition or trial tier.
+This is how the app was originally created using Genie:
 
-### 1. Set `REPLICA IDENTITY FULL` on the tables you want to track
+1. Created an MCP starter app in Databricks
+2. Switched the MCP app source to this repo's `mcp_server/` directory
+3. Created an agent in Genie Playground with that MCP server attached
+4. Tested the agent's ability to search activities and write itinerary data
+5. Deployed the agent as a Databricks App
+6. Copied the generated files into this repo
+7. Edited the UI templates and `app.py` to match the trip planner requirements
 
-By default, Postgres only logs primary-key columns on change. To capture full row contents (needed for
-CDF), enable `REPLICA IDENTITY FULL` on each table — including `watchlist` and `massive_records` from
-this app:
+To continue development:
+* Update `app.py` and templates in `templates/` for UI changes
+* Update `mcp_server/` for agent tool changes
+* Update data pipelines in `02_scheduled_ingest.py` and `03_compute_embeddings.py` for ingestion logic
+* Re-deploy both the MCP server app and the main trip planner app after changes
 
-```sql
-ALTER TABLE watchlist REPLICA IDENTITY FULL;
-ALTER TABLE massive_records REPLICA IDENTITY FULL;
-```
+## Lakebase Tables
 
-Run this once per table, either from a Databricks SQL editor connected to your Lakebase instance, or
-from a `psql` session using your `LAKEBASE_URL`. Any new table you add later (e.g. via `ensure_table`-style
-helpers in `app.py`) needs the same `ALTER TABLE ... REPLICA IDENTITY FULL` statement run once before it
-will be included in the feed. Tables with the setting but zero rows are skipped until the first row is
-inserted, then picked up automatically.
+All data is stored in Lakebase (Databricks-managed Postgres) with native vector support for semantic search:
 
-You can confirm which tables currently qualify by querying:
+* **Vector columns** use the `VECTOR` data type for pgvector embeddings
+* **Unique constraints** enforce data integrity (e.g., user must be unique, trip name + user must be unique together)
+* **Composite keys** ensure uniqueness (e.g., date + user + activity for itinerary items)
 
-```sql
-SELECT * FROM wal2delta.tables;
-```
+## Dutch Cities Supported
 
-### 2. Start CDF from the Lakebase UI
+The app pre-loads and supports these 10 major Dutch cities:
+1. Amsterdam
+2. Rotterdam
+3. The Hague
+4. Utrecht
+5. Maastricht
+6. Delft
+7. Haarlem
+8. Leiden
+9. Groningen
+10. Eindhoven
 
-1. In your Databricks workspace, open the **Lakebase** tab for your instance.
-2. Go to **Lakebase CDF** and click **Start**.
-3. Select the `databricks_postgres` database and the schema containing your tables (the default
-   schema, `public`, works — it's inside `databricks_postgres`).
-4. Choose the Unity Catalog destination schema/catalog where the CDF history tables should land.
-5. Confirm — the UI shows a preview of qualifying tables (e.g. `watchlist`, `massive_records`) and
-   their sync status before you start.
-
-Once running, each qualifying table gets a corresponding Delta table named `lb_<table_name>_history`
-(e.g. `lb_watchlist_history`) in Unity Catalog, updated roughly every 15 seconds. Each row includes
-metadata columns (`_pg_change_type`, `_pg_lsn`, `_pg_xid`, `_timestamp`, `_sort_by`) describing the
-change, so downstream Delta Live Tables/pipelines can build Silver/Gold layers off the append-only
-history.
-
-> **Note:** Disabling CDF is lossy — changes made while it's off aren't captured, and re-enabling
-> triggers a full resync (every row reloaded as an `insert`). There's no per-table exclusion option
-> within an enabled schema; the only way to keep a table out of the feed is to not set
-> `REPLICA IDENTITY FULL` on it.
-
-## Notes
-
-- Lakebase auth uses a single `LAKEBASE_URL` secret pointing at a native Postgres role with a
-  static, non-expiring password — no token refresh logic needed in `lakebase.py`.
-- The Massive API pagination in `massive_client.py` assumes a `{"items": [...], "next_cursor": ...}`
-  cursor-based shape. Adjust `paginated_get` to match the real API's pagination contract.
-- For very large batch upserts, consider `psycopg2.extras.execute_values` instead of per-row inserts.
+Destination descriptions and attractions are automatically fetched from Wikimedia, and weather/air quality data is retrieved from Open-Meteo APIs.

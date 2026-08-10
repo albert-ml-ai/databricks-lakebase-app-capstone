@@ -1,21 +1,16 @@
-# Weather MCP Server
+# Itinerary MCP Server
 
-A Model Context Protocol (MCP) server that provides comprehensive weather data and intelligent recommendations through Open-Meteo API. Built for Databricks Agent Bricks with no API key required.
+A Model Context Protocol (MCP) server that provides intelligent travel itinerary planning and recommendations. Built for Databricks Agent Bricks with Lakebase Postgres backend for data persistence.
 
-## App URLS
-Assignment requires reporting the app URLs:
-MCP url: https://mcp-weather-server-7474660263427660.aws.databricksapps.com
-Agent url: https://agent-weather-forecast-7474660263427660.aws.databricksapps.com
+## Why Lakebase Postgres?
 
-## Why Open-Meteo?
-
-**Open-Meteo** was chosen for this implementation because:
-- ✅ **No signup required** - Start using immediately
-- ✅ **No API key needed** - Zero authentication friction
-- ✅ **Generous free tier** - 10,000+ calls per day allowed
-- ✅ **High-quality data** - Aggregates multiple weather models (NOAA, DWD, Météo-France)
-- ✅ **Global coverage** - Worldwide weather data
-- ✅ **No rate limiting** - For reasonable usage patterns
+**Lakebase Postgres** was chosen for this implementation because:
+- ✅ **Serverless autoscaling** - Scale to zero when idle, instant compute on demand
+- ✅ **Native Databricks integration** - Seamless Unity Catalog integration
+- ✅ **Postgres compatibility** - Standard SQL interface with ACID guarantees
+- ✅ **High availability** - Built-in replication and failover
+- ✅ **Cost effective** - Pay only for active compute time
+- ✅ **Vector search ready** - Native pgvector support for embeddings
 
 ## Architecture
 
@@ -24,74 +19,93 @@ Databricks Agent Bricks
          |
          | (MCP tool calls)
          v
-weather_mcp_server.py (FastMCP)
+itinerary_mcp_server.py (FastMCP)
          |
          | (function calls)
          v
-open_meteo_broker.py
+itinerary_broker.py
          |
-         | (HTTP requests)
+         | (SQL queries)
          v
-Open-Meteo API (https://api.open-meteo.com)
+Lakebase Postgres Database
          |
          v
-    Weather Data
+  Itinerary Data
+    (trips, destinations, activities, weather alerts)
 ```
 
 ### Components
 
-1. **weather_mcp_server.py** - FastMCP server that exposes weather tools over MCP protocol
-2. **open_meteo_broker.py** - Broker adapter that wraps Open-Meteo API calls
-3. **test_weather_mcp** - Comprehensive test notebook validating all tools
-4. **weather_agent_prompt.txt** - Recommended agent system prompt for natural conversations
+1. **itinerary_mcp_server.py** - FastMCP server that exposes itinerary planning tools over MCP protocol
+2. **itinerary_broker.py** - Broker adapter that manages Lakebase Postgres database interactions
+3. **notebooks/** - Setup and ingestion notebooks for database initialization
+4. **itinerary_agent_prompt.txt** - Recommended agent system prompt for natural conversations
 
 ## Available Tools
 
-The server provides 7 weather-related tools:
+The server provides itinerary planning and management tools:
 
-### 1. `get_current_weather(location: str)`
-Get current weather conditions for any location.
+### 1. `create_trip(name: str, start_date: str, end_date: str, description: str)`
+Create a new trip itinerary.
 
-**Returns:** Temperature, humidity, wind speed, weather description, "feels like" temperature
+**Returns:** Trip ID, confirmation, and trip details
 
-### 2. `get_forecast(location: str, days: int = 7)`
-Get multi-day weather forecast (1-16 days).
+### 2. `add_destination(trip_id: int, city: str, country: str, arrival_date: str, departure_date: str)`
+Add a destination to an existing trip.
 
-**Returns:** Daily temperature ranges, precipitation probability, weather descriptions, sunrise/sunset times
+**Returns:** Destination ID and confirmation
 
-### 3. `get_rain_forecast(location: str, hours: int = 12)`
-Get detailed hourly rain forecast to answer "will it rain?" questions.
+### 3. `add_activity(destination_id: int, name: str, category: str, date: str, time: str, notes: str)`
+Schedule an activity at a destination.
 
-**Returns:** Hour-by-hour precipitation, rain windows, total expected precipitation
+**Returns:** Activity ID and confirmation
 
-### 4. `get_historical_weather(location: str, date: str)`
-Retrieve historical weather data for a specific date (YYYY-MM-DD format).
+### 4. `get_trip_itinerary(trip_id: int)`
+Retrieve complete itinerary with all destinations and activities.
 
-**Returns:** Temperature ranges, precipitation, wind conditions for the specified date
+**Returns:** Full trip details, destinations, activities, and weather alerts
 
-### 5. `get_air_quality(location: str)`
-Get current air quality information.
+### 5. `search_weather_alerts(location: str, start_date: str, end_date: str)`
+Find weather alerts relevant to travel plans.
 
-**Returns:** European AQI, AQI category, PM2.5, PM10, and pollutant levels
+**Returns:** Active alerts, severity levels, and recommendations
 
-### 6. `get_best_time_outdoors(location: str, date: str)`
-Find the optimal time window for outdoor activities on a given date.
+### 6. `get_activity_recommendations(destination_id: int, category: str)`
+Get AI-powered activity suggestions based on destination and preferences.
 
-**Returns:** Best time window with score (0-10), reasoning factors, and alternative windows
-
-### 7. `get_travel_recommendation(location: str, date: str)`
-Get comprehensive travel weather assessment for trip planning.
-
-**Returns:** Go/Caution/Avoid recommendation, score (0-10), summary, risks, and suggestions
+**Returns:** Recommended activities with descriptions and timing suggestions
 
 ## Setup Steps
 
 ### Prerequisites
 - Databricks workspace with Agent Bricks enabled
+- Databricks Lakebase Postgres enabled
 - Python 3.9+
 - pip package manager
 
-### 1. Install Dependencies
+### 1. Create and Populate Lakebase Databases
+
+**IMPORTANT: Run this first before deploying the MCP server!**
+
+Navigate to `/Workspace/Users/ai.albert@tuta.com/databricks-lakebase-app-capstone/notebooks` and run the notebooks in order:
+
+1. **`setup_lakebase_project.py`** - Creates Lakebase project, branch, and database schema
+   - Creates `itinerary_planning` project and `main` branch
+   - Initializes tables: `trips`, `destinations`, `activities`, `weather_alerts`
+   - Sets up indexes and constraints
+
+2. **`ingest_sample_data.py`** - Populates tables with sample travel data
+   - Inserts example trips, destinations, and activities
+   - Loads weather alert data
+   - Validates data integrity
+
+3. **`ingest_weather_alert_embeddings.py`** (Optional) - Creates vector embeddings for semantic search
+   - Generates embeddings for weather alerts using pgvector
+   - Enables similarity-based alert matching
+
+These notebooks will create the backend database that the MCP server queries.
+
+### 2. Install Dependencies
 
 ```bash
 cd mcp_server
@@ -100,13 +114,14 @@ pip install -r requirements.txt
 
 **Key dependencies:**
 - `fastmcp` - MCP server framework
-- `requests` - HTTP client for Open-Meteo API
+- `psycopg2-binary` - PostgreSQL adapter for Python
+- `databricks-sdk` - Databricks SDK for Lakebase access
 - `pydantic` - Data validation (required by FastMCP)
 
-### 2. Test Locally (Optional)
+### 3. Test Locally (Optional)
 
 ```bash
-python weather_mcp_server.py
+python itinerary_mcp_server.py
 ```
 
 The server will start on `http://localhost:8000` (or configured port).
@@ -116,7 +131,7 @@ Test with MCP Inspector or curl:
 curl http://localhost:8000/mcp/v1/tools
 ```
 
-### 3. Deploy as Databricks App
+### 4. Deploy as Databricks App
 
 1. **Create a Git folder** in Databricks workspace:
    - Connect your repo containing this project
@@ -125,93 +140,103 @@ curl http://localhost:8000/mcp/v1/tools
 2. **Deploy the app**:
    - Navigate to **Compute** > **Apps** > **Create App**
    - Select **Custom** app type
-   - Name: `weather-mcp-server`
+   - Name: `itinerary-mcp-server`
    - Point source to the `mcp_server/` folder
    - Deploy (Databricks will detect `app.yaml` and `requirements.txt`)
 
-3. **Copy the app URL** - You'll need this for step 4
+3. **Copy the app URL** - You'll need this for step 5
 
-### 4. Register MCP Server in Databricks
+### 5. Register MCP Server in Databricks
 
 1. Go to **AI Gateway** > **MCPs** > **Add MCP**
 2. Paste your app URL as the server endpoint
-3. Name it (e.g., `weather-assistant`)
-4. Save - Databricks will introspect and list all 7 tools
+3. Name it (e.g., `itinerary-assistant`)
+4. Save - Databricks will introspect and list all available tools
 
-### 5. Create an Agent with the MCP Tools
+### 6. Create an Agent with the MCP Tools
 
 1. Go to **AI Gateway** > **Agents** > **Create Agent**
 2. Select your registered MCP server
-3. Use the prompt from `weather_agent_prompt.txt` (optional but recommended)
+3. Use the prompt from `itinerary_agent_prompt.txt` (optional but recommended)
 4. Test with example prompts below
 
 ## Example Prompts
 
 These prompts demonstrate the natural language capabilities.
-See *.png in example_prompt_screenshots/ folder.
 
-### Basic Weather Queries
+### Creating a Trip
 ```
-"Will it rain in Chicago tomorrow?"
+"Create a trip to Japan from March 15-25, 2024"
 ```
-Uses `get_rain_forecast()` to check hourly precipitation
+Uses `create_trip()` to initialize a new itinerary
 
-### Travel Planning
+### Planning Destinations
 ```
-"Should I bring a jacket to Austin this weekend?"
+"Add Tokyo as the first stop from March 15-20"
 ```
-Uses `get_forecast()` + `get_current_weather()` for temperature assessment
+Uses `add_destination()` to add cities to the trip
 
-### Activity Planning
+### Scheduling Activities
 ```
-"What is the best time for a hike in Seattle today?"
+"Schedule a visit to Senso-ji Temple on March 16 at 10am"
 ```
-Uses `get_best_time_outdoors()` to find optimal windows
+Uses `add_activity()` to add activities to destinations
 
-### Error Handling
+### Viewing Itinerary
 ```
-"What is the weather in asdfasdfasdg tomorrow?"
+"Show me my complete Japan trip itinerary"
 ```
-Demonstrates graceful handling of invalid locations
+Uses `get_trip_itinerary()` to retrieve all trip details
+
+### Weather Planning
+```
+"Are there any weather alerts for Tokyo in mid-March?"
+```
+Uses `search_weather_alerts()` to check for travel disruptions
 
 ## Testing
 
-A comprehensive test notebook (`test_weather_mcp`) is included that validates:
+Test the MCP server functionality:
 
-- ✅ All 7 tools with real API calls
+- ✅ All tools with real Lakebase database queries
 - ✅ Response structure validation
-- ✅ Error handling (invalid locations, dates)
-- ✅ Edge cases (future dates, historical data)
+- ✅ Error handling (invalid IDs, missing data)
+- ✅ CRUD operations (Create, Read, Update, Delete)
+- ✅ Data integrity and foreign key constraints
 
-Run all cells in the test notebook to verify functionality.
+Use the MCP Inspector or Agent Bricks interface to test tool calls.
 
 ## Authentication Method
 
-**No authentication required!** 🎉
+**Databricks native authentication** 🔒
 
-Open-Meteo provides free access without API keys for reasonable usage:
-- No signup process
-- No token management
-- No secret storage needed
-- Immediate development start
+Lakebase Postgres uses Databricks workspace authentication:
+- OAuth token-based access
+- Workspace-scoped permissions
+- Unity Catalog integration
+- No separate database credentials needed
 
-This makes it ideal for:
-- Educational projects
-- Prototyping
-- Personal assistants
-- Internal tools
+This provides:
+- Secure, audited access
+- Single sign-on experience
+- Role-based access control
+- Compliance with organizational policies
 
 ## Files
 
 ```
 mcp_server/
-├── weather_mcp_server.py      # FastMCP server exposing 7 weather tools
-├── open_meteo_broker.py       # Open-Meteo API wrapper with error handling
-├── app.yaml                    # Databricks App configuration
-├── requirements.txt            # Python dependencies
-├── weather_agent_prompt.txt   # Recommended agent system prompt
-├── test_weather_mcp           # Test notebook (9 tests)
-└── README.md                   # This file
+├── itinerary_mcp_server.py      # FastMCP server exposing itinerary tools
+├── itinerary_broker.py          # Lakebase Postgres database broker
+├── app.yaml                     # Databricks App configuration
+├── requirements.txt             # Python dependencies
+├── itinerary_agent_prompt.txt   # Recommended agent system prompt
+└── README.md                    # This file
+
+notebooks/
+├── setup_lakebase_project.py            # Creates Lakebase database and schema
+├── ingest_sample_data.py                # Populates tables with sample data
+└── ingest_weather_alert_embeddings.py  # Creates vector embeddings (optional)
 ```
 
 ## Future Features
@@ -219,72 +244,78 @@ mcp_server/
 ### Planned Enhancements
 
 1. **Improve Agent LLM**
-   - Fine-tune for more natural weather conversations
-   - Better context awareness across multi-turn dialogs
-   - More nuanced interpretation of ambiguous requests
+   - Fine-tune for more natural travel planning conversations
+   - Better context awareness across multi-turn itinerary building
+   - More nuanced interpretation of travel preferences
 
 2. **Add Tracing**
    - MLflow integration for observability
    - Track tool usage patterns
-   - Monitor latency and error rates
+   - Monitor query latency and error rates
    - Debug agent decision-making
 
 3. **Middleware for Security**
    - Rate limiting per user/session
    - Prompt injection detection
    - Input sanitization
-   - Audit logging
+   - Audit logging for data access
 
-4. **Multi-Location Reasoning**
-   - `compare_weather(locations: list, date: str)` - Compare conditions across cities
-   - `find_best_destination(locations: list, preferences: dict)` - Recommend based on weather
-   - Side-by-side forecast comparisons
-   - Regional weather pattern analysis
+4. **Smart Recommendations**
+   - `suggest_destinations(preferences: dict, budget: float)` - AI-powered destination recommendations
+   - `optimize_route(trip_id: int)` - Optimize travel order to minimize transit time
+   - Collaborative filtering based on similar traveler preferences
+   - Budget-aware activity suggestions
 
 5. **Additional Tools**
-   - Severe weather alerts
-   - UV index and sun protection recommendations
-   - Pollen and allergy forecasts
-   - Marine/beach conditions
-   - Ski conditions and snow reports
+   - Flight and accommodation integration
+   - Real-time price tracking
+   - Local event calendars
+   - Restaurant reservations
+   - Visa and travel requirement checks
+   - Packing list generator based on destination and season
 
 ## Troubleshooting
 
 ### Common Issues
 
-**Location not found:**
-- Open-Meteo uses geocoding - try major city names
-- Use full names: "New York City" instead of "NYC"
-- Check spelling
+**Database connection failed:**
+- Verify Lakebase project and branch exist
+- Check workspace OAuth token is valid
+- Ensure Lakebase endpoint is running (not scaled to zero)
+- Review connection credentials in `itinerary_broker.py`
 
-**Historical data unavailable:**
-- Open-Meteo provides data from ~1940-present
-- Future dates beyond 16 days not supported
+**Trip/Destination not found:**
+- Verify the ID exists in the database
+- Check foreign key relationships (trip_id, destination_id)
+- Run the setup notebooks to populate sample data
 
-**Slow responses:**
-- First request may geocode location (cached afterward)
-- Network latency varies by region
-- Consider caching for repeated queries
+**Slow query responses:**
+- First query may trigger Lakebase cold start (auto-scaling from zero)
+- Subsequent queries should be faster (warm compute)
+- Check for missing indexes on large tables
+- Review query execution plans for optimization
 
 ## Contributing
 
 Contributions welcome! Areas for improvement:
-- Additional weather tools
-- Better error messages
-- Performance optimizations
+- Additional itinerary planning tools
+- Better error messages and validation
+- Query performance optimizations
+- Enhanced vector search capabilities
 - Documentation improvements
 
 ## License
 
-This project uses Open-Meteo's free API, subject to their [terms of use](https://open-meteo.com/en/terms).
+MIT License - free to use and modify.
 
 ## Resources
 
-- [Open-Meteo API Documentation](https://open-meteo.com/en/docs)
+- [Databricks Lakebase Documentation](https://docs.databricks.com/aws/en/lakebase/)
 - [FastMCP Documentation](https://gofastmcp.com/)
 - [Databricks MCP Integration Guide](https://docs.databricks.com/aws/en/agents/mcp-tools/)
 - [Model Context Protocol Specification](https://modelcontextprotocol.io/)
+- [pgvector Documentation](https://github.com/pgvector/pgvector)
 
 ---
 
-**Built with ❤️ for Databricks Agent Bricks**
+**Built with ❤️ for Databricks Agent Bricks using Lakebase Postgres**
