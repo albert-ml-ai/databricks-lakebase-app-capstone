@@ -14,6 +14,10 @@ An intelligent travel planning Databricks App that combines Spark data pipelines
 
 Proof that I fulfilled the requirements can be found under 'assignment_requirements/' where there are a number of screenshots that the Agent is calling the MCP, fetching the third-party API data from lakebase, performing RAG, adding recommendations on packing items and writing (add/delete) itinerary or packing items.
 
+App URLs: (workspace not public with Free Edition)
+https://mcp-server-itinerary-7474660263427660.aws.databricksapps.com
+https://agent-ai-activity-planner-7474660263427660.aws.databricksapps.com
+
 ## Data Flow
 
 1. **Pre-seeding destinations and attractions**: Destination descriptions and attraction information are pre-loaded for 10 major Dutch cities (if not yet exist) and missing embeddings are computed every 15 minutes. Destinations with descriptions go to `destinations` table; attraction information with activity requirements go to `activities` table.
