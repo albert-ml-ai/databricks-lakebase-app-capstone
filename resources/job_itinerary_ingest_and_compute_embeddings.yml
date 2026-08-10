@@ -1,0 +1,37 @@
+# Databricks Workflow that runs a two-step itinerary ingestion and embedding pipeline
+# every 60 minutes to keep itinerary data and embeddings fresh.
+#
+# Step 1 (02_scheduled_ingest): Ingests itinerary data
+# Step 2 (03_compute_embeddings): Computes embeddings for the ingested data
+#
+# Deploy: databricks bundle deploy -t dev
+# Run once manually: databricks bundle run job_itinerary_ingest_and_compute_embeddings -t dev
+
+resources:
+  jobs:
+    job_itinerary_ingest_and_compute_embeddings:
+      name: "[${bundle.target}] Itinerary Ingest and Compute Embeddings"
+
+      # Runs every 60 minutes to keep itinerary data fresh
+      # Frequent updates ensure embeddings stay current
+      schedule:
+        quartz_cron_expression: "0 */60 * * * ?"
+        timezone_id: "UTC"
+        pause_status: PAUSED  # flip to UNPAUSED once you've validated a manual run
+
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+
+      max_concurrent_runs: 1
+
+      tasks:
+        - task_key: scheduled_ingest
+          notebook_task:
+            notebook_path: ../notebooks/02_scheduled_ingest
+        
+        - task_key: compute_embeddings
+          depends_on:
+            - task_key: scheduled_ingest
+          notebook_task:
+            notebook_path: ../notebooks/03_compute_embeddings
