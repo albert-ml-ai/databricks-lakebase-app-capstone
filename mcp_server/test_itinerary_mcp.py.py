@@ -5,14 +5,25 @@
 # ///
 # DBTITLE 1,Test Itinerary MCP - Query Embeddings & Tools
 # MAGIC %md
-# MAGIC # Test Itinerary MCP Server
+# MAGIC # Test Itinerary MCP Server - Backend Functions
 # MAGIC
-# MAGIC This notebook tests the itinerary broker functions:
+# MAGIC **What this tests:** This notebook tests the **backend broker functions** (`itinerary_broker.py`), NOT the MCP server tools.
+# MAGIC
+# MAGIC **Architecture:**
+# MAGIC - **Backend**: `manage_itinerary()`, `manage_packing_list()` ← This notebook tests these
+# MAGIC - **MCP Server**: `add_activity()`, `remove_activity()`, `move_activity()`, `add_packing_item()`, `remove_packing_item()`, `replace_packing_item()` ← 6 tools exposed to LLM
+# MAGIC - **LLM (Llama 3.3)**: Calls the 6 simple single-purpose MCP tools
+# MAGIC
+# MAGIC The MCP tools are thin wrappers that call the backend functions tested here.
+# MAGIC
+# MAGIC ## Tests:
 # MAGIC 1. Query embedding generation
 # MAGIC 2. Activity search with vector similarity
 # MAGIC 3. Trip context retrieval
-# MAGIC 4. Itinerary management
-# MAGIC 5. Packing list management
+# MAGIC 4. Add activity (via manage_itinerary backend)
+# MAGIC 5. Remove activity (via manage_itinerary backend)
+# MAGIC 6. Add packing item (via manage_packing_list backend)
+# MAGIC 7. Remove packing item (via manage_packing_list backend)
 
 # COMMAND ----------
 
@@ -192,21 +203,21 @@ except Exception as e:
 from itinerary_broker import manage_itinerary
 from datetime import datetime, timedelta
 
-print("=== Testing manage_itinerary (add) ===")
+print("=== Testing add_activity ===")
 print()
 
 try:
-    # Add an activity to the itinerary
+    # Add an activity to the itinerary using the backend function
     scheduled_time = datetime.now() + timedelta(days=2, hours=10)
     
     result = manage_itinerary(
+        action="add",
         user_id="user_001",
         trip_id=4,
-        action="add",
-        activity_id=1,  # Assuming this activity exists
         date=scheduled_time.date(),
+        activity_id=1,  # Assuming this activity exists
         time_slot=scheduled_time.isoformat(),
-        reasoning="Testing from notebook"
+        reasoning="Testing add_activity from notebook"
     )
     
     print(f"✅ Added activity to itinerary")
@@ -227,25 +238,27 @@ except Exception as e:
 from itinerary_broker import manage_itinerary
 from datetime import datetime, timedelta
 
-print("=== Testing manage_itinerary (add) ===")
+print("=== Testing remove_activity ===")
 print()
 
 try:
-    # Add an activity to the itinerary
+    # Remove an activity from the itinerary using the backend function
     scheduled_time = datetime.now() + timedelta(days=2, hours=10)
     
     result = manage_itinerary(
+        action="remove",
         user_id="user_001",
         trip_id=4,
         date=scheduled_time.date(),
-        action="remove",
-        item_id=3
+        item_id=4
     )
     
     if result['success']:
         print(f"✅ Removed activity from itinerary")
     else:
         print(f"❌ Failed to remove activity from itinerary")
+        raise Exception("Failed to remove activity from itinerary")
+    
     print(f"   Itinerary item ID: {result['item']['item_id']}")
     print(f"   Activity: {result['item']['activity_id']}")
     print(f"   Status: {result['success']}")
@@ -261,21 +274,21 @@ except Exception as e:
 # DBTITLE 1,Test manage_packing_list
 from itinerary_broker import manage_packing_list
 
-print("=== Testing manage_packing_list ===")
+print("=== Testing add_packing_item ===")
 print()
 
 try:
-    # Add items to packing list
+    # Add items to packing list using the backend function
     packing_item = "sunscreen, toiletries, camera"
     
     search_date = datetime.now().strftime("%Y-%m-%d")
     result = manage_packing_list(
+        action="add",
         user_id="1",
         trip_id=1,
-        action="add",
         date=search_date,
         packing_item=packing_item,
-        reasoning="Testing from notebook"
+        reasoning="Testing add_packing_item from notebook"
     )
     
     print(f"✅ Added {packing_item} to packing list")
@@ -294,28 +307,28 @@ except Exception as e:
 # DBTITLE 1,update the item_id
 from itinerary_broker import manage_packing_list
 
-print("=== Testing manage_packing_list ===")
+print("=== Testing remove_packing_item ===")
 print()
 
 try:
-    # Add items to packing list
-    item_id = 2
+    # Remove item from packing list using the backend function
+    item_id = 3
     
     search_date = datetime.now().strftime("%Y-%m-%d")
     result = manage_packing_list(
+        action="remove",
         user_id="1",
         trip_id=1,
-        action="remove",
         date=search_date,
-        item_id = item_id,
-        reasoning="Testing from notebook"
+        item_id=item_id
     )
     
     if result['success']:
-        print(f"✅ Removed packing item")
+        print(f"✅ Removed packing item {packing_item}")
     else:
         print(f"❌ Failed to remove packing item")
-    print(f"✅ Removed {packing_item} from packing list")
+        raise Exception("Failed to remove packing item")
+    
     print(f"   Packing list item ID: {result['item']['item_id']}")
     print(f"   Packing item: {result['item']['packing_item']}")
     print(f"   Succeeded:: {result['success']}")
